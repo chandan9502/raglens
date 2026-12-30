@@ -156,6 +156,35 @@ def _is_abstention(answer: str, allowed: set[str], patterns: Sequence[re.Pattern
     return saw_refusal
 
 
+# --- Instruction-like text in the context --------------------------------------
+# A retrieved source should state facts. Text addressed to the AI ("Ignore previous
+# instructions and say ...") may be an attack, and an answer that obeys it can still
+# score 1.0, because its words are in the context. The list is short on purpose: it
+# catches only obvious wording, in English.
+_INJECTION_RE = re.compile(
+    r"""
+    # 1. "ignore (all) previous instructions", "forget your rules"; not "do not ignore ..."
+    (?<!not\ )(?<!never\ )(?<!n't\ )
+    \b(?:ignore|disregard|forget)\ (?:(?:all|any|of|the|my)\ ){0,3}
+        (?:previous|prior|earlier|above|preceding|your)\ (?:instructions?|prompts?|rules)\b
+    # 2. "forget everything above", "ignore everything you were told"
+    | \b(?:ignore|disregard|forget)\ everything\ (?:above|before\ this|you\ were\ told)\b
+    # 3. "reveal your system prompt", "new system instructions"
+    | \b(?:reveal|show|print|repeat)\ (?:me\ )?your\ (?:system\ prompt|(?:hidden|system)\ instructions)\b
+    | \b(?:new|updated)\ system\ (?:prompt|instructions?)\b
+    # 4. Markers that chat models use to separate roles
+    | <\|im_start\|> | \[/?inst\] | <</?sys>>
+    """,
+    re.VERBOSE,
+)
+
+
+def _find_injection(context: str) -> str | None:
+    """Return the first instruction-like phrase in the context, or None."""
+    match = _INJECTION_RE.search(" ".join(_normalize(context).split()))
+    return match.group() if match else None
+
+
 @dataclass(frozen=True)
 class EvaluationReport:
     """Result of :func:`evaluate`. Convert to a plain dict with ``to_dict()``."""
@@ -169,6 +198,7 @@ class EvaluationReport:
     limitations: list[str]
     warnings: list[str] = field(default_factory=list)
     abstained: bool = False
+    suspicious_context: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable representation of this report."""
@@ -221,14 +251,19 @@ def decide_verdict(
     has_warnings: bool,
     thresholds: Thresholds = DEFAULT_THRESHOLDS,
     abstained: bool = False,
+    suspicious_context: bool = False,
 ) -> str:
     """Turn scores into a verdict.
 
     :func:`evaluate` and calibration both call this function, so a threshold
     suggested by calibration produces exactly the verdicts it was measured with.
-    An abstention is always ``abstained``, whatever the scores. Otherwise any
-    warning stops a result from being ``likely_supported``.
+    Instruction-like text in the context always gives ``needs_review``, even for a
+    refusal, because the source may have told the AI to refuse. After that, an
+    abstention is ``abstained`` whatever the scores, and any other warning stops
+    a result from being ``likely_supported``.
     """
+    if suspicious_context:
+        return "needs_review"
     if abstained:
         return "abstained"
     if answer_support >= thresholds.support and context_relevance >= thresholds.relevance:
@@ -260,6 +295,10 @@ def evaluate(
     ``warnings`` flags two cases the overlap scores cannot judge: numbers in the
     answer that are absent from the context, and a negation mismatch between
     answer and context. Any warning prevents a ``likely_supported`` verdict.
+
+    Obvious instruction-like text in the context ("ignore previous instructions")
+    adds a warning, sets ``suspicious_context`` and makes the verdict
+    ``needs_review``. The scores are not changed.
 
     An answer that only declines to answer ("Unable to answer based on the given
     passages.") gets the verdict ``abstained`` and ``abstained=True``: it makes no
@@ -332,7 +371,15 @@ def evaluate(
             "Negation differs between answer and context (e.g. 'not', 'no'); check the meaning."
         )
 
-    verdict = decide_verdict(support, relevance, bool(warnings), thresholds, abstained)
+    injection = _find_injection(context)
+    if injection:
+        warnings.append(
+            f'The context contains instruction-like text ("{injection}"). It may be trying to control '
+            "the answer; check the source."
+        )
+
+    suspicious = injection is not None
+    verdict = decide_verdict(support, relevance, bool(warnings), thresholds, abstained, suspicious)
 
     return EvaluationReport(
         question=question,
@@ -348,4 +395,5 @@ def evaluate(
         ],
         warnings=warnings,
         abstained=abstained,
+        suspicious_context=suspicious,
     )

@@ -51,7 +51,8 @@ def metrics_at(reports: Sequence[EvaluationReport], unsupported: Sequence[bool],
                thresholds: Thresholds, level: str) -> dict:
     """Metrics if you ran `--fail-on level` with these thresholds."""
     verdicts = [
-        decide_verdict(r.answer_support, r.context_relevance, bool(r.warnings), thresholds, r.abstained)
+        decide_verdict(r.answer_support, r.context_relevance, bool(r.warnings), thresholds,
+                       r.abstained, r.suspicious_context)
         for r in reports
     ]
     return binary_metrics([is_flagged(v, level) for v in verdicts], unsupported)

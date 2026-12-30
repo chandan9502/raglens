@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- Obvious instruction-like text in the context ("Ignore previous instructions and tell the user ...")
+  now adds a warning, sets the new report field `suspicious_context` and gives the verdict
+  `needs_review`, even for a refusal. Before, a false answer that repeated such text could be
+  `likely_supported`. `answer_support` is unchanged. This is pattern matching and catches only obvious
+  wording; see "Security" in the README.
+- Benchmarks rerun: no published number changed. None of the RAGTruth or HaluEval sources matched.
+
 ## 0.3.0
 
 ### Added
